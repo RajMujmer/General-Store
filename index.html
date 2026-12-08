@@ -39,6 +39,8 @@ button.add:disabled{background:var(--line);color:var(--mute);cursor:not-allowed}
 .qty{display:flex;align-items:center;gap:10px;flex:1;justify-content:space-between}
 .qty button{width:34px;height:34px;border-radius:8px;border:1px solid var(--brand);background:var(--card);color:var(--brand);font-size:1.2rem;cursor:pointer}
 .out{color:var(--red);font-size:.85rem;font-weight:500}
+.banner{background:#b3261e;color:#fff;text-align:center;padding:10px 14px;font-weight:700}
+.pk{font-size:.8rem;color:var(--red);font-weight:500}
 .empty{grid-column:1/-1;text-align:center;color:var(--mute);padding:40px 10px}
 .cart{position:fixed;left:0;right:0;bottom:0;background:var(--brand);color:#fff;padding:12px 16px;display:none;box-shadow:0 -2px 12px rgba(0,0,0,.2)}
 @media (prefers-color-scheme:dark){.cart{color:#07120d}}
@@ -68,6 +70,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
   <p class="sub" id="shopSub"></p>
   <input class="search" id="q" type="search" placeholder="Product khojein…" aria-label="Product khojein">
 </div></header>
+<div id="banner" class="banner" role="status" hidden></div>
 
 <main class="wrap">
   <div class="bar" id="cats" role="group" aria-label="Category"></div>
@@ -95,6 +98,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
       <option value="far">Ghar delivery – 1 km se door</option>
       <option value="pick">Dukaan se khud le jaunga</option>
     </select>
+    <select id="ds" aria-label="Delivery ka samay"></select>
     <button class="clear" id="clr">Khaali</button><button id="wa">WhatsApp order</button>
   </div>
 </div></div>
@@ -112,27 +116,34 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 
 <script>
 /* ====== SETTINGS: sirf yeh cheezein badlein ====== */
-const SHOP_NAME  = "My General Store";
-const SHOP_TAGLINE = "Sasta, taza aur ghar tak – Ab Aapke Shahar Me";
-const WHATSAPP   = "";   // country code ke saath, + ya space ke bina
+const SHOP_NAME  = "Sharma General Store";
+const SHOP_TAGLINE = "Sasta, taza aur ghar tak – Sector 5, Lucknow";
+const WHATSAPP   = "919876543210";   // country code ke saath, + ya space ke bina
 const CATALOG_URL = "https://script.google.com/macros/s/AKfycbwP95G4QVwOYirG5DG0wv51oReAlh4bhHdFfRnuyuO858zqeyMVtyD0SxsgcSrqk3LC/exec";              // Apps Script web-app link (private Sheet) YA Publish-to-web CSV link
 const FREE_MIN_KG  = 5;              // itne kg se ZYADA lene par free delivery (sirf ~1 km ke andar)
-const DELIVERY_NEAR = 10;            // ~1 km ke andar, kam weight par charge (Rs)
-const DELIVERY_FAR  = 25;            // ~1 km se door, hamesha charge (Rs)
+const DELIVERY_NEAR = 20;            // ~1 km ke andar, kam weight par charge (Rs)
+const DELIVERY_FAR  = 40;            // ~1 km se door, hamesha charge (Rs)
+const DELIVERY_FROM = 8;             // ghar delivery: order subah 8 baje se (IST)
+const DELIVERY_TO = 21;              // ... raat 9 baje tak. Iske baad/pehle ghar delivery nahi
+const EVENING_CUTOFF = 15;           // "Shaam 5-8" slot ke liye order 3 baje se pehle ka ho
+const MAX_DELIVERY_KG = 10;          // isse zyada weight ki ghar delivery nahi
+const EXPRESS_EXTRA = 30;            // Express (turant) delivery ka extra charge (Rs)
+const EVENING_DISCOUNT = 10;         // Shaam slot chunne par discount (Rs)
 /* ================================================== */
 
-const DEMO = `name,category,price,mrp,unit,weight_kg,image,in_stock,description
-Basmati Chawal,Anaaj,95,110,1 kg,1,,yes,Lamba dana
-Aata (Chakki Fresh),Anaaj,42,48,1 kg,1,,yes,
-Toor Dal,Dal,140,155,1 kg,1,,yes,Polished
-Sarson Tel,Tel,165,180,1 L,0.9,,yes,Kachi ghani
-Chai Patti,Chai-Coffee,260,280,500 g,0.5,,yes,Strong assam
-Namak,Masale,22,25,1 kg,1,,yes,Iodised
-Haldi Powder,Masale,38,45,200 g,0.2,,no,
-Parle-G,Biscuit,10,10,pack,0.1,,yes,`;
+const DEMO = `name,category,price,mrp,unit,weight_kg,image,in_stock,description,home_delivery
+Basmati Chawal,Anaaj,95,110,1 kg,1,,yes,Lamba dana,yes
+Aata (Chakki Fresh),Anaaj,42,48,1 kg,1,,yes,,yes
+Toor Dal,Dal,140,155,1 kg,1,,yes,Polished,yes
+Sarson Tel,Tel,165,180,1 L,0.9,,yes,Kachi ghani,no
+Chai Patti,Chai-Coffee,260,280,500 g,0.5,,yes,Strong assam,yes
+Namak,Masale,22,25,1 kg,1,,yes,Iodised,yes
+Haldi Powder,Masale,38,45,200 g,0.2,,no,,yes
+Parle-G,Biscuit,10,10,pack,0.1,,yes,,yes`;
 
 const $ = id => document.getElementById(id);
 const API = /script\.google\.com/.test(CATALOG_URL) ? CATALOG_URL : "";
+let deliveryOff = false, deliveryMsg = "";
 let items = [], cat = "All", cart = {};
 try { cart = JSON.parse(localStorage.getItem("cart") || "{}"); } catch(e) {}
 
@@ -160,7 +171,7 @@ function normalize(rows){
     id: r.name.toLowerCase() + "|" + i,
     key: r.name.toLowerCase(),
     name: r.name, category: r.category || "Other",
-    price: parseFloat(r.price) || 0, kg: parseFloat(r.weight_kg) || 0, mrp: parseFloat(r.mrp) || 0,
+    price: parseFloat(r.price) || 0, home: !/^(no|n|0|false)$/i.test(r.home_delivery || "yes"), kg: parseFloat(r.weight_kg) || 0, mrp: parseFloat(r.mrp) || 0,
     unit: r.unit, image: r.image, desc: r.description,
     stock: !/^(no|n|0|false|out)$/i.test(r.in_stock || "yes")
   }));
@@ -184,11 +195,26 @@ async function load(){
   let rows;
   const t = text.trim();
   if (t.startsWith("[")) rows = JSON.parse(t);
+  else if (t.startsWith("{") && Array.isArray((JSON.parse(t) || {}).items)) { const o = JSON.parse(t); rows = o.items; applyDelivery(o.delivery); }
   else if (t.startsWith("<") || t.startsWith("{")) { $("grid").innerHTML = '<div class="empty">Catalogue link galat hai ya access nahi mila.</div>'; return; }
   else rows = parseCSV(t);
   items = normalize(rows);
   renderCats(); render(); renderCart();
 }
+
+function applyDelivery(d){
+  deliveryOff = !!d && d.on === false; deliveryMsg = (d && d.msg) || "";
+  $("banner").hidden = !deliveryOff;
+  $("banner").textContent = "🚫 " + (deliveryMsg || "Abhi ghar delivery band hai. Dukaan se pickup kar sakte hain.");
+}
+async function refreshStatus(){
+  if (!API) return;
+  try {
+    const r = await Promise.race([fetch(API + (API.includes("?") ? "&" : "?") + "t=" + Date.now()), new Promise((_, no) => setTimeout(no, 4000))]);
+    const o = JSON.parse(await r.text()); if (o && o.delivery) applyDelivery(o.delivery);
+  } catch(e) {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshStatus().then(renderCart); });
 
 function renderCats(){
   const cats = ["All", ...new Set(items.map(i => i.category))];
@@ -222,7 +248,7 @@ function render(){
       : n ? `<div class="qty"><button data-k="${esc(i.key)}" data-d="-1" aria-label="Kam karein">−</button><b>${n}</b><button data-k="${esc(i.key)}" data-d="1" aria-label="Badhayein">+</button></div>`
       : `<button class="add" data-k="${esc(i.key)}" data-d="1">Add karein</button>`;
     return `<article class="card"><div class="img" ${img}>${i.image ? "" : "🛒"}${off ? `<span class="off">${off}% off</span>` : ""}</div>
-      <div class="body"><div class="name">${esc(i.name)}</div>${i.desc ? `<div class="desc">${esc(i.desc)}</div>` : ""}
+      <div class="body"><div class="name">${esc(i.name)}</div>${i.desc ? `<div class="desc">${esc(i.desc)}</div>` : ""}${i.home ? "" : '<div class="pk">Sirf dukaan se pickup</div>'}
       <div class="price">${inr(i.price)}${i.mrp > i.price ? `<span class="mrp">${inr(i.mrp)}</span>` : ""} <span class="unit">/ ${esc(i.unit || "piece")}</span></div>
       <div class="row">${action}</div></div></article>`;
   }).join("");
@@ -241,33 +267,61 @@ function cartLines(){
   return Object.entries(cart).map(([k,n]) => ({ it: items.find(i => i.key === k), n })).filter(x => x.it && x.it.stock);
 }
 
-let mode = "near";
+let mode = "near", slot = "std";
+const hourIST = () => +new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: "Asia/Kolkata" }).format(new Date());
+const fmtH = n => (n % 12 || 12) + (n < 12 ? " AM" : " PM");
+const SLOTS = { std: "Standard (jaldi)", express: "Express – turant (+₹" + EXPRESS_EXTRA + ")", eve: "Shaam 5–8 baje (₹" + EVENING_DISCOUNT + " discount)" };
+const slotOpen = (s, h) => s === "eve" ? h < EVENING_CUTOFF : (h >= DELIVERY_FROM && h < DELIVERY_TO);
+
+function homeBlock(l, kg){
+  const bad = l.filter(x => !x.it.home).map(x => x.it.name);
+  if (bad.length) return "In items ki ghar delivery nahi hoti: " + bad.join(", ") + ". Dukaan se pickup chunein ya inhe hata dein.";
+  if (kg > MAX_DELIVERY_KG) return MAX_DELIVERY_KG + " kg se zyada samaan ghar nahi bheja jata. Pickup chunein ya samaan kam karein.";
+  return "";
+}
+
 function totals(){
-  const l = cartLines();
+  const l = cartLines(), h = hourIST(), home = mode !== "pick";
   const cnt = l.reduce((a,x) => a + x.n, 0);
   const sub = l.reduce((a,x) => a + x.n * x.it.price, 0);
   const kg = Math.round(l.reduce((a,x) => a + x.n * x.it.kg, 0) * 100) / 100;
-  let fee = 0, txt = "";
-  if (mode === "pick") txt = "Pickup: delivery charge nahi";
-  else if (mode === "near") {
-    if (kg > FREE_MIN_KG) txt = "🎉 Delivery free";
-    else { fee = DELIVERY_NEAR; txt = "Delivery " + inr(fee) + " · " + FREE_MIN_KG + " kg se zyada lene par free"; }
-  } else { fee = DELIVERY_FAR; txt = "Delivery " + inr(fee) + " (1 km se door)"; }
-  return { l, cnt, sub, kg, fee, txt, total: sub + fee };
+  let block = home ? (deliveryOff ? (deliveryMsg || "Ghar delivery abhi dukaan ki taraf se band hai. Pickup chunein.") : homeBlock(l, kg)) : "";
+  const open = Object.keys(SLOTS).filter(k => slotOpen(k, h));
+  if (home && !block && !open.length) block = "Ghar delivery abhi band hai (order ka samay " + fmtH(DELIVERY_FROM) + " se " + fmtH(DELIVERY_TO) + " tak). Pickup chunein ya subah order karein.";
+  if (home && open.length && open.indexOf(slot) < 0) slot = open[0];
+  let fee = 0, extra = 0, disc = 0, txt = "Pickup: delivery charge nahi";
+  if (home) {
+    fee = mode === "far" ? DELIVERY_FAR : (kg > FREE_MIN_KG ? 0 : DELIVERY_NEAR);
+    if (slot === "express") extra = EXPRESS_EXTRA;
+    if (slot === "eve") disc = Math.min(EVENING_DISCOUNT, sub);
+    txt = fee ? "Delivery " + inr(fee) : "🎉 Delivery free";
+    if (extra) txt += " + Express " + inr(extra);
+    if (disc) txt += " − Shaam discount " + inr(disc);
+    if (mode === "near" && fee) txt += " · " + FREE_MIN_KG + " kg se zyada par free";
+  }
+  return { l, h, cnt, sub, kg, fee, extra, disc, block, home, txt, total: sub + fee + extra - disc };
 }
 
 function renderCart(){
   const t = totals();
   $("cn").textContent = t.cnt + " items"; $("cw").textContent = t.kg + " kg";
-  $("ct").textContent = inr(t.total); $("dl").textContent = t.txt;
+  $("ct").textContent = inr(t.total);
+  $("dl").textContent = t.block ? "⚠️ " + t.block : t.txt;
+  $("dl").style.fontWeight = t.block ? "700" : "";
+  $("wa").disabled = !!t.block; $("wa").style.opacity = t.block ? ".5" : "";
+  $("ds").hidden = !t.home;
+  $("ds").innerHTML = Object.keys(SLOTS).map(k => { const ok = slotOpen(k, t.h);
+    return `<option value="${k}" ${ok ? "" : "disabled"} ${k === slot ? "selected" : ""}>${SLOTS[k]}${ok ? "" : " – abhi nahi"}</option>`; }).join("");
   $("cart").classList.toggle("on", t.cnt > 0);
 }
 
 $("dm").onchange = e => { mode = e.target.value; renderCart(); };
+$("ds").onchange = e => { slot = e.target.value; renderCart(); };
 $("clr").onclick = () => { cart = {}; save(); render(); renderCart(); };
-$("wa").onclick = () => {
-  const t = totals(); if (!t.l.length) return;
-  $("cosum").textContent = `${t.cnt} items · ${t.kg} kg · ${t.fee ? "Delivery " + inr(t.fee) : "Delivery free"} · Total ${inr(t.total)}`;
+$("wa").onclick = async () => {
+  await refreshStatus(); renderCart();
+  const t = totals(); if (!t.l.length || t.block) return;
+  $("cosum").textContent = `${t.cnt} items · ${t.kg} kg · ${t.txt} · Total ${inr(t.total)}`;
   $("caddrw").style.display = mode === "pick" ? "none" : "";
   try { $("cname").value = $("cname").value || localStorage.getItem("cn") || ""; $("cphone").value = $("cphone").value || localStorage.getItem("cp") || ""; $("caddr").value = $("caddr").value || localStorage.getItem("ca") || ""; } catch(e) {}
   $("cerr").textContent = ""; $("co").showModal();
@@ -282,11 +336,11 @@ $("cgo").onclick = () => {
   try { localStorage.setItem("cn", name); localStorage.setItem("cp", phone); localStorage.setItem("ca", addr); } catch(e) {}
   const id = (Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5)).toUpperCase();
   if (API) fetch(API, { method: "POST", mode: "no-cors", keepalive: true, headers: { "Content-Type": "text/plain" },
-    body: JSON.stringify({ id, name, phone, address: addr, mode, pay, items: t.l.map(x => ({ name: x.it.name, qty: x.n })) }) }).catch(() => {});
+    body: JSON.stringify({ id, name, phone, address: addr, mode, slot, pay, items: t.l.map(x => ({ name: x.it.name, qty: x.n })) }) }).catch(() => {});
   const how = { near: "Ghar delivery (1 km ke andar)", far: "Ghar delivery (1 km se door)", pick: "Dukaan se pickup" }[mode];
   const msg = `Namaste, naya order (ID: ${id})\n\n` +
     t.l.map(x => `• ${x.it.name} (${x.it.unit || "piece"}) × ${x.n} = ${inr(x.n * x.it.price)}`).join("\n") +
-    `\n\nSamaan: ${inr(t.sub)} (${t.kg} kg)\n${how}: ${t.fee ? inr(t.fee) : "free"}\nTotal: ${inr(t.total)}\nPayment: ${pay}\n\nNaam: ${name}\nMobile: ${phone}` + (mode !== "pick" ? `\nPata: ${addr}` : "");
+    `\n\nSamaan: ${inr(t.sub)} (${t.kg} kg)\n${how}${t.home ? " – " + SLOTS[slot] : ""}: ${t.fee + t.extra ? inr(t.fee + t.extra) : "free"}${t.disc ? "\nDiscount: −" + inr(t.disc) : ""}\nTotal: ${inr(t.total)}\nPayment: ${pay}\n\nNaam: ${name}\nMobile: ${phone}` + (mode !== "pick" ? `\nPata: ${addr}` : "");
   window.open("https://wa.me/" + WHATSAPP + "?text=" + encodeURIComponent(msg), "_blank");
   $("co").close(); cart = {}; save(); render(); renderCart();
 };
